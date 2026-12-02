@@ -240,3 +240,7 @@ body.dark #content {
 		display: none;
 	}
 }
+.font-loading {
+	padding: 5px;
+	color: #999;
+}

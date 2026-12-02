@@ -28,6 +28,13 @@ const userOption = {
 	autoPaste: true,
 }
 let options = {}
+//字体列表缓存，减少每次打开设置都重新枚举系统字体
+const FONT_CACHE_KEY = 'fontListCache'
+const FONT_CACHE_VERSION = 2
+//缓存有效期，避免字体安装/卸载后列表一直不更新
+const FONT_CACHE_MAX_AGE = 7 * 24 * 60 * 60 * 1000
+//同一窗口内重新检查系统字体的最小间隔
+const FONT_CHECK_INTERVAL = 5 * 60 * 1000
 
 function show(options) {
 	const elstyle = document.documentElement.style
@@ -63,15 +70,16 @@ window.init = async () => {
 		const y = box.y + box.height / 2 - side / 2
 		icon.setAttribute('viewBox', `${x} ${y} ${side} ${side}`)
 	})
-	document.getElementById('setting-btn').addEventListener('click', async () => {
+	//字体下拉框先绑定交互，字体列表异步加载后即可使用
+	initSelect()
+	document.getElementById('setting-btn').addEventListener('click', () => {
 		if (option.style.display === 'block') return
-		if (fontList.innerHTML === '') {
-			await logFontData()
-		}
 		option.style.display = 'block'
 		document.body.classList.add('open')
 		setOption()
 		resizeForOption()
+		//字体列表在后台分批加载，不阻塞设置面板打开
+		setTimeout(loadFontList, 0)
 	})
 	//根据设置面板实际尺寸调整窗口，避免底部按钮被裁切
 	function resizeForOption() {
@@ -242,25 +250,86 @@ window.init = async () => {
 			}
 		}
 	}
-	async function logFontData() {
+	let fontLoading = false
+	//上次检查系统字体的时间，避免频繁枚举
+	let fontCheckedAt = 0
+	function getFontCache() {
 		try {
-			let availableFonts = await window.queryLocalFonts()
+			const cache = JSON.parse(localStorage.getItem(FONT_CACHE_KEY))
+			if (cache && cache.v === FONT_CACHE_VERSION && Array.isArray(cache.list) && Date.now() - cache.time < FONT_CACHE_MAX_AGE) {
+				return cache
+			}
+		} catch (e) {
+			//忽略损坏的缓存
+		}
+		return null
+	}
+	//字体集合指纹(与顺序无关)，用于判断是否有新安装/卸载的字体
+	function getFontSignature(fonts) {
+		let signature = 0
+		for (const font of fonts) {
+			let hash = 2166136261
+			const name = font.fullName + '|' + font.family
+			for (let i = 0; i < name.length; i++) {
+				hash ^= name.charCodeAt(i)
+				hash = Math.imul(hash, 16777619)
+			}
+			signature = (signature + hash) >>> 0
+		}
+		return signature
+	}
+	//生成字体列表；knownMap 复用已检测过的结果，只检测新增字体
+	async function buildFontList(fonts, knownMap) {
+		const list = []
+		for (let i = 0; i < fonts.length; i++) {
+			const fontData = fonts[i]
+			const value = knownMap.get(fontData.fullName) || (isSupportFontFamily(fontData.fullName) ? fontData.fullName : fontData.family)
+			list.push({ fullName: fontData.fullName, family: fontData.family, value })
+			//每处理一批让出主线程，保证窗口可拖动、可点击
+			if (i % 100 === 99) await sleep(0)
+		}
+		return list
+	}
+	//字体列表加载：先渲染缓存(打开设置不卡)，再后台检查是否安装了新字体
+	async function loadFontList() {
+		if (fontLoading) return
+		const cache = getFontCache()
+		if (!fontList.querySelector('option') && cache) {
+			renderFontList(cache.list)
+		}
+		if (Date.now() - fontCheckedAt < FONT_CHECK_INTERVAL) return
+		fontCheckedAt = Date.now()
+		fontLoading = true
+		if (!fontList.querySelector('option')) {
+			fontList.innerHTML = '<div class="font-loading">字体加载中…</div>'
+		}
+		try {
+			const availableFonts = await window.queryLocalFonts()
+			const signature = getFontSignature(availableFonts)
+			//字体没变化，直接用缓存，无需重新检测
+			if (cache && cache.sig === signature) return
 			availableFonts.sort((a, b) => {
 				return a.fullName.localeCompare(b.fullName)
 			})
-			let html = ''
-			for (const fontData of availableFonts) {
-				let font = fontData.fullName
-				if (!isSupportFontFamily(fontData.fullName)) {
-					font = fontData.family
-				}
-				html += `<option value="${font}" style="font-family: '${font}';">${fontData.fullName}</option>`
-			}
-			fontList.innerHTML = html
-			initSelect()
+			const knownMap = new Map((cache ? cache.list : []).map((font) => [font.fullName, font.value]))
+			const list = await buildFontList(availableFonts, knownMap)
+			window.dbSetItem(FONT_CACHE_KEY, JSON.stringify({ v: FONT_CACHE_VERSION, time: Date.now(), sig: signature, list }))
+			renderFontList(list)
 		} catch (err) {
 			console.error(err.name, err.message)
+			if (!fontList.querySelector('option')) {
+				fontList.innerHTML = '<div class="font-loading">未获取到本地字体</div>'
+			}
+		} finally {
+			fontLoading = false
 		}
+	}
+	function renderFontList(list) {
+		if (!list.length) {
+			fontList.innerHTML = '<div class="font-loading">未获取到本地字体</div>'
+			return
+		}
+		fontList.innerHTML = list.map((font) => `<option value="${font.value}" style="font-family: '${font.value}';">${font.fullName}</option>`).join('')
 	}
 
 	let moveIng = false
@@ -333,13 +402,18 @@ window.init = async () => {
 	function initSelect() {
 		let selects = document.querySelectorAll('.ldg-select')
 		selects.forEach(function (select) {
+			if (select.dataset.inited) return
+			select.dataset.inited = '1'
 			var selectInput = select.querySelector('.ldg-select-input')
 			var selectDropdown = select.querySelector('.ldg-select-dropdown')
-			var selectItems = Array.from(selectDropdown.children)
+			//字体列表是异步加载的，每次实时读取
+			var getItems = () => Array.from(selectDropdown.children).filter((item) => item.tagName === 'OPTION')
+			var getVisibleItems = () => getItems().filter((item) => getComputedStyle(item).display !== 'none')
 
 			// 显示下拉菜单
 			selectInput.addEventListener('click', function () {
 				selectDropdown.style.display = 'block'
+				loadFontList()
 			})
 
 			// 隐藏下拉菜单
@@ -350,14 +424,14 @@ window.init = async () => {
 				}
 			})
 
-			// 选择选项
-			selectItems.forEach(function (item) {
-				item.addEventListener('click', function () {
-					selectInput.value = item.value
-					selectDropdown.style.display = 'none'
-					optionTemp['fontFamily'] = item.value
-					show(optionTemp)
-				})
+			// 选择选项(事件委托，避免字体多时给每一项都绑定监听)
+			selectDropdown.addEventListener('click', function (event) {
+				const item = event.target.closest('option')
+				if (!item) return
+				selectInput.value = item.value
+				selectDropdown.style.display = 'none'
+				optionTemp['fontFamily'] = item.value
+				show(optionTemp)
 			})
 
 			// 监听键盘事件
@@ -365,9 +439,7 @@ window.init = async () => {
 				let selectedItem = select.querySelector('.selected')
 				if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
 					event.preventDefault()
-					let filteredItems = Array.from(selectItems).filter(function (item) {
-						return getComputedStyle(item).display !== 'none'
-					})
+					let filteredItems = getVisibleItems()
 					if (selectedItem) {
 						selectedItem.classList.remove('selected')
 						if (filteredItems.length === 1) {
@@ -404,15 +476,8 @@ window.init = async () => {
 			// 监听输入事件
 			selectInput.addEventListener('input', function () {
 				var searchText = selectInput.value.toLowerCase()
-
-				selectItems.forEach(function (item) {
-					var itemText = item.textContent.toLowerCase()
-
-					if (itemText.includes(searchText)) {
-						item.style.display = 'block'
-					} else {
-						item.style.display = 'none'
-					}
+				getItems().forEach(function (item) {
+					item.style.display = item.textContent.toLowerCase().includes(searchText) ? 'block' : 'none'
 				})
 			})
 		})
@@ -467,44 +532,42 @@ function saveOptions() {
 	window.dbSetItem('option', JSON.stringify(options))
 }
 const canvasTemp = document.createElement('canvas')
+//字体检测用小画布并复用基准字体像素，避免字体多时逐字体做大面积像素读取
+const FONT_TEST_SIZE = 32
+canvasTemp.width = FONT_TEST_SIZE
+canvasTemp.height = FONT_TEST_SIZE
 const ctx = canvasTemp.getContext('2d', { willReadFrequently: true })
 ctx.textAlign = 'center'
 ctx.fillStyle = 'black'
 ctx.textBaseline = 'middle'
+/**
+ * 绘制待检测字体，返回像素数据
+ * @param {String} font 字体名称
+ * @return {Uint8ClampedArray}
+ */
+function drawFontTest(font) {
+	ctx.clearRect(0, 0, FONT_TEST_SIZE, FONT_TEST_SIZE)
+	ctx.font = FONT_TEST_SIZE + 'px ' + font + ', Arial'
+	ctx.fillText('a', FONT_TEST_SIZE / 2, FONT_TEST_SIZE / 2)
+	return ctx.getImageData(0, 0, FONT_TEST_SIZE, FONT_TEST_SIZE).data
+}
+const baseFontPixels = drawFontTest('Arial')
 /**
  * 检查字体是否存在
  * @param {String} f 字体名称
  * @return {Boolean}
  */
 function isSupportFontFamily(f) {
-	//    f是要检测的字体
 	if (typeof f != 'string') {
 		return false
 	}
-	//    h是基础字体
-	var h = 'Arial'
-	if (f.toLowerCase() == h.toLowerCase()) {
+	if (f.toLowerCase() == 'arial') {
 		return true
 	}
-	//    设置一个检测的字符A,看他是否支持f字体
-	var e = 'a'
-	var d = 100
-	var a = 100,
-		i = 100
-	ctx.width = a
-	ctx.height = i
-	var g = function (j) {
-		ctx.clearRect(0, 0, a, i)
-		//        字体是传入的j,或者是默认的h
-		ctx.font = d + 'px ' + j + ', ' + h
-		ctx.fillText(e, a / 2, i / 2)
-		//        获取所有的canvas图片信息
-		var k = ctx.getImageData(0, 0, a, i).data
-		//        k调用数组的 filter方法,筛选符合条件的。改变原数组。
-		return [].slice.call(k).filter(function (l) {
-			return l != 0
-		})
+	//与基准字体渲染结果不同即说明字体生效
+	const pixels = drawFontTest(f)
+	for (let i = 0; i < pixels.length; i++) {
+		if (pixels[i] !== baseFontPixels[i]) return true
 	}
-	//    返回结果,如果h默认字体和输入待检测字体f.通过g函数检测得到的字符串不一致,说明自提生效
-	return g(h).join('') !== g(f).join('')
+	return false
 }
