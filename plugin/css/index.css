@@ -223,9 +223,17 @@ body.dark #content {
 .top-bar-icon:first-of-type {
 	margin-left: 0px;
 }
+/* 图标不换行，避免窗口过窄时挤成两行 */
+#top-bar > div:last-child {
+	flex-shrink: 0;
+	white-space: nowrap;
+}
 #always-on-top-btn.active {
 	--color: #ff3d00;
 	transform: rotate(-45deg);
+}
+#readonly-btn.active {
+	--color: #ff3d00;
 }
 @media (width <= 240px) {
 	#soft-title {

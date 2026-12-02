@@ -26,7 +26,7 @@ function show() {
 			minimizable: false,
 			maximizable: false,
 			//最小尺寸
-			minWidth: 160,
+			minWidth: 250,
 			minHeight: 10,
 			// 全屏
 			fullscreenable: false,

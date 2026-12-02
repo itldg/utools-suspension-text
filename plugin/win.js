@@ -54,6 +54,15 @@ window.init = async () => {
 	const fontList = document.getElementById('fontList')
 	const option = document.getElementById('option')
 	const topBar = document.getElementById('top-bar')
+	//各图标绘制边界不同，按实际边界重设 viewBox，统一视觉大小
+	document.querySelectorAll('.top-bar-icon').forEach((icon) => {
+		const box = icon.getBBox()
+		if (!box.width || !box.height) return
+		const side = Math.max(box.width, box.height) * 1.12
+		const x = box.x + box.width / 2 - side / 2
+		const y = box.y + box.height / 2 - side / 2
+		icon.setAttribute('viewBox', `${x} ${y} ${side} ${side}`)
+	})
 	document.getElementById('setting-btn').addEventListener('click', async () => {
 		if (option.style.display === 'block') return
 		if (fontList.innerHTML === '') {
@@ -95,7 +104,14 @@ window.init = async () => {
 	let alwaysOnTopBtn = document.getElementById('always-on-top-btn')
 	let alwaysOnTop = !!localStorage.getItem('AlwaysOnTop')
 	showAlwaysOnTopState()
+	//同时更新 svg 的 <title> 子元素，才会显示原生悬停提示
+	function setIconTitle(btn, text) {
+		btn.title = text
+		const title = btn.querySelector('title')
+		if (title) title.textContent = text
+	}
 	function showAlwaysOnTopState() {
+		setIconTitle(alwaysOnTopBtn, alwaysOnTop ? '取消置顶' : '窗口置顶')
 		if (alwaysOnTop) {
 			alwaysOnTopBtn.classList.add('active')
 		} else {
@@ -106,6 +122,20 @@ window.init = async () => {
 		alwaysOnTop = !alwaysOnTop
 		window.setAlwaysOnTop(alwaysOnTop)
 		showAlwaysOnTopState()
+	})
+	//只读模式，避免误点编辑框时修改内容
+	let readonlyBtn = document.getElementById('readonly-btn')
+	let readonly = !!localStorage.getItem('readonly')
+	showReadonlyState()
+	function showReadonlyState() {
+		content.readOnly = readonly
+		setIconTitle(readonlyBtn, readonly ? '退出只读' : '只读模式')
+		readonly ? readonlyBtn.classList.add('active') : readonlyBtn.classList.remove('active')
+	}
+	readonlyBtn.addEventListener('click', () => {
+		readonly = !readonly
+		showReadonlyState()
+		window.dbSetItem('readonly', readonly ? 'true' : '')
 	})
 
 	//读取历史数据
@@ -162,6 +192,11 @@ window.init = async () => {
 			if (!options.escClose) return
 			if (escFirst) {
 				clearTimeout(closeTimer)
+				//只读模式下保护内容，不清空
+				if (readonly) {
+					close()
+					return
+				}
 				window.dbRemoveItem('lastText')
 				window.close()
 				return
