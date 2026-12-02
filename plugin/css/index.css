@@ -75,6 +75,9 @@ body.dark #content {
 	padding: 10px;
 	border-radius: 5px;
 	display: none;
+	/* 窗口高度不足时可滚动，保证按钮始终可见 */
+	max-height: calc(100vh - 20px);
+	overflow-y: auto;
 	-webkit-app-region: no-drag;
 	cursor: auto;
 }

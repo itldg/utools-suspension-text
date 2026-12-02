@@ -149,7 +149,7 @@ window.exports = {
 					localStorage.setItem(data._id.substr(nativeId.length), data.value)
 				})
 				if (action.type === 'over') {
-					localStorage.setItem('lastText', action.payload)
+					localStorage.setItem('clipText', action.payload)
 					localStorage.setItem('new', true)
 				}
 				show()

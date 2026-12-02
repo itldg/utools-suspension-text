@@ -24,6 +24,8 @@ const userOption = {
 	autoWinSize: true,
 	//按 ESC 关闭窗口
 	escClose: true,
+	//打开插件时粘贴剪贴板内容
+	autoPaste: true,
 }
 let options = {}
 
@@ -57,13 +59,21 @@ window.init = async () => {
 		if (fontList.innerHTML === '') {
 			await logFontData()
 		}
-		if (window.outerWidth < 320 || window.outerHeight < 480) {
-			window.resize(Math.max(window.outerWidth, 320), Math.max(window.outerHeight, 480))
-		}
 		option.style.display = 'block'
 		document.body.classList.add('open')
 		setOption()
+		resizeForOption()
 	})
+	//根据设置面板实际尺寸调整窗口，避免底部按钮被裁切
+	function resizeForOption() {
+		//面板垂直居中显示，上下各留出顶栏的高度避免遮挡
+		const optionHeight = option.scrollHeight + topBar.clientHeight * 2
+		const width = Math.max(window.outerWidth, Math.min(screen.availWidth - 20, Math.max(320, option.scrollWidth + 30)))
+		const height = Math.max(window.outerHeight, Math.min(screen.availHeight - 40, Math.max(480, optionHeight)))
+		if (width !== window.outerWidth || height !== window.outerHeight) {
+			window.resize(width, height)
+		}
+	}
 	document.getElementById('option-cancel').addEventListener('click', () => {
 		document.body.classList.remove('open')
 		option.style.display = 'none'
@@ -99,7 +109,11 @@ window.init = async () => {
 	})
 
 	//读取历史数据
-	const lastText = localStorage.getItem('lastText') ?? ''
+	const cachedText = localStorage.getItem('lastText') ?? ''
+	const clipText = localStorage.getItem('clipText') ?? ''
+	//关闭自动粘贴且已有缓存内容时，保留原有内容，避免覆盖丢失
+	const keepCache = !options.autoPaste && cachedText.trim() !== ''
+	const lastText = localStorage.getItem('new') !== null && !keepCache ? clipText : cachedText
 	content.value = lastText
 
 	if (localStorage.getItem('new') !== null) {
