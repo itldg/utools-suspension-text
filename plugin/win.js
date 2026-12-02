@@ -22,6 +22,8 @@ const userOption = {
 	maxWidth: 600,
 	//自动计算窗口尺寸
 	autoWinSize: true,
+	//按 ESC 关闭窗口
+	escClose: true,
 }
 let options = {}
 
@@ -143,6 +145,7 @@ window.init = async () => {
 	//按下esc关闭窗口
 	document.addEventListener('keydown', (event) => {
 		if (event.key === 'Escape') {
+			if (!options.escClose) return
 			if (escFirst) {
 				clearTimeout(closeTimer)
 				window.dbRemoveItem('lastText')
