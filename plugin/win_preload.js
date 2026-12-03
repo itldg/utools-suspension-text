@@ -32,6 +32,24 @@ window.dbRemoveItem = (key) => {
 	// localStorage.removeItem(key)
 }
 
+// 设备本地状态(字体缓存、窗口尺寸位置)读写，保存在插件本地数据目录，不进入同步库
+let localGetSeq = 0
+const localGetCallbacks = new Map()
+window.localGetItem = (key, callback) => {
+	const id = ++localGetSeq
+	localGetCallbacks.set(id, callback)
+	ipcRenderer.sendTo(winId, 'localGet', id, key)
+}
+window.localSetItem = (key, value) => {
+	ipcRenderer.sendTo(winId, 'localSet', key, value)
+}
+ipcRenderer.on('localValue', (event, id, value) => {
+	const callback = localGetCallbacks.get(id)
+	if (!callback) return
+	localGetCallbacks.delete(id)
+	callback(value)
+})
+
 window.setAlwaysOnTop = (value) => {
 	ipcRenderer.sendTo(winId, 'setAlwaysOnTop', !!value ? 'true' : '')
 }

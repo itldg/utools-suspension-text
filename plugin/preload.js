@@ -3,6 +3,31 @@ const { ipcRenderer } = require('electron')
 const nativeId = utools.getNativeId() + '/'
 const fs = require('fs')
 const path = require('path')
+// 同步库只保存用户数据(文本、设置等)，避免放大账号同步体积
+const SYNC_KEYS = ['lastText', 'option', 'readonly', 'AlwaysOnTop', 'new']
+// 设备本地状态(字体缓存、窗口尺寸位置、上次保存目录)，旧版本曾写在同步库中，需要迁移
+const LOCAL_KEYS = ['fontListCache', 'width', 'height', 'position', 'save_dir']
+// 设备本地状态文件，存放在插件本地数据目录，不随账号同步
+const localStoreFile = path.join(utools.getPath('userData'), 'suspension-text', 'localStore.json')
+let localStoreDirty = false
+let localStore = loadLocalStore()
+
+function loadLocalStore() {
+	try {
+		const data = JSON.parse(fs.readFileSync(localStoreFile, 'utf8'))
+		return data && typeof data === 'object' ? data : {}
+	} catch (e) {
+		return {}
+	}
+}
+function saveLocalStore() {
+	try {
+		fs.mkdirSync(path.dirname(localStoreFile), { recursive: true })
+		fs.writeFileSync(localStoreFile, JSON.stringify(localStore))
+	} catch (e) {
+		console.error('保存本地数据失败', e)
+	}
+}
 function getNow() {
 	const now = new Date()
 	const year = now.getFullYear()
@@ -57,7 +82,7 @@ function show() {
 			//保存悬浮文本
 			ipcRenderer.on('saveText', (event, text) => {
 				if (event.senderId != ubWindow.webContents.id) return
-				let save_dir = utools.dbStorage.getItem(nativeId + 'save_dir')
+				let save_dir = localStore['save_dir']
 				if (save_dir == null) {
 					save_dir = utools.getPath('downloads')
 				}
@@ -68,9 +93,15 @@ function show() {
 					buttonLabel: '保存',
 				})
 				if (savePath) {
+					try {
+						fs.writeFileSync(savePath, text)
+					} catch (err) {
+						utools.showNotification('保存失败：' + (err && err.message ? err.message : err))
+						return
+					}
 					const folderPath = path.dirname(savePath)
-					utools.dbStorage.setItem(nativeId + 'save_dir', folderPath)
-					fs.writeFileSync(savePath, text)
+					localStore['save_dir'] = folderPath
+					saveLocalStore()
 					utools.showNotification('保存成功')
 					utools.shellShowItemInFolder(savePath)
 				}
@@ -87,7 +118,27 @@ function show() {
 			})
 			ipcRenderer.on('dbSetItem', (event, key, value) => {
 				if (event.senderId != ubWindow.webContents.id) return
+				//只允许写入用户数据键，设备状态等其他数据请存本地
+				if (!SYNC_KEYS.includes(key)) return
 				utools.dbStorage.setItem(nativeId + key, value)
+			})
+
+			//设备本地状态读取
+			ipcRenderer.on('localGet', (event, id, key) => {
+				if (event.senderId != ubWindow.webContents.id) return
+				const value = Object.prototype.hasOwnProperty.call(localStore, key) ? localStore[key] : null
+				ipcRenderer.sendTo(ubWindow.webContents.id, 'localValue', id, value)
+			})
+			//设备本地状态保存，只接受设备状态键
+			ipcRenderer.on('localSet', (event, key, value) => {
+				if (event.senderId != ubWindow.webContents.id) return
+				if (!LOCAL_KEYS.includes(key)) return
+				if (value === null || value === undefined) {
+					delete localStore[key]
+				} else {
+					localStore[key] = value
+				}
+				saveLocalStore()
 			})
 
 			// ipcMain.handle('dbGetItem', (event, args) => {
@@ -97,6 +148,7 @@ function show() {
 
 			ipcRenderer.on('dbRemoveItem', (event, key) => {
 				if (event.senderId != ubWindow.webContents.id) return
+				if (!SYNC_KEYS.includes(key)) return
 				utools.dbStorage.removeItem(nativeId + key)
 			})
 			function setOnTop() {
@@ -146,8 +198,22 @@ window.exports = {
 				localStorage.clear()
 				const datas = utools.db.allDocs(nativeId)
 				datas.forEach((data) => {
-					localStorage.setItem(data._id.substr(nativeId.length), data.value)
+					const key = data._id.substr(nativeId.length)
+					//旧版本把设备状态写在同步库中，迁移到本地数据目录并清理
+					if (LOCAL_KEYS.includes(key)) {
+						if (localStore[key] === undefined) {
+							localStore[key] = data.value
+							localStoreDirty = true
+						}
+						utools.dbStorage.removeItem(data._id)
+						return
+					}
+					localStorage.setItem(key, data.value)
 				})
+				if (localStoreDirty) {
+					saveLocalStore()
+					localStoreDirty = false
+				}
 				if (action.type === 'over') {
 					localStorage.setItem('clipText', action.payload)
 					localStorage.setItem('new', true)

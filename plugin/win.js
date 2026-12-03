@@ -29,6 +29,7 @@ const userOption = {
 }
 let options = {}
 //字体列表缓存，减少每次打开设置都重新枚举系统字体
+//存在插件本地数据目录(不进入随账号同步的数据库)，可随时重新枚举生成
 const FONT_CACHE_KEY = 'fontListCache'
 const FONT_CACHE_VERSION = 2
 //缓存有效期，避免字体安装/卸载后列表一直不更新
@@ -170,11 +171,11 @@ window.init = async () => {
 			window.resize(width, options.fontSize)
 			autoHeight(width)
 		} else {
-			useLastSizeAndPostion()
+			await useLastSizeAndPostion()
 		}
 	} else {
 		console.log('使用上次缓存内容')
-		useLastSizeAndPostion()
+		await useLastSizeAndPostion()
 	}
 	content.style.height = '100%'
 	let lastWidth = 0
@@ -185,13 +186,14 @@ window.init = async () => {
 	let escFirst = false
 	function close() {
 		window.dbSetItem('lastText', content.value)
-		window.dbSetItem('width', window.outerWidth)
-		window.dbSetItem('height', window.outerHeight)
+		//窗口尺寸和位置属于设备状态，保存在本地数据目录，避免占用同步库
+		window.localSetItem('width', window.outerWidth)
+		window.localSetItem('height', window.outerHeight)
 		const position = {
 			y: window.screenTop,
 			x: window.screenLeft,
 		}
-		window.dbSetItem('position', JSON.stringify(position))
+		window.localSetItem('position', JSON.stringify(position))
 		window.close()
 	}
 	//按下esc关闭窗口
@@ -236,26 +238,30 @@ window.init = async () => {
 			changeFontSize()
 		}
 	})
-	//使用最后一次的尺寸和未知
-	function useLastSizeAndPostion() {
-		const width = localStorage.getItem('width')
-		const height = localStorage.getItem('height')
-		const positionJSON = localStorage.getItem('position')
+	//使用最后一次的尺寸和位置
+	async function useLastSizeAndPostion() {
+		const [width, height, positionJSON] = await Promise.all([readLocalItem('width'), readLocalItem('height'), readLocalItem('position')])
 		if (width && height) {
 			window.resize(width, height)
 			// 位置记忆
 			if (positionJSON) {
-				const position = JSON.parse(positionJSON)
-				window.moveBounds(position.x, position.y, width, height)
+				try {
+					const position = JSON.parse(positionJSON)
+					window.moveBounds(position.x, position.y, width, height)
+				} catch (e) {
+					//忽略损坏的位置记录
+				}
 			}
 		}
 	}
 	let fontLoading = false
 	//上次检查系统字体的时间，避免频繁枚举
 	let fontCheckedAt = 0
-	function getFontCache() {
+	//字体缓存存在插件本地数据目录，不写入随账号同步的数据库
+	async function getFontCache() {
 		try {
-			const cache = JSON.parse(localStorage.getItem(FONT_CACHE_KEY))
+			const raw = await readLocalItem(FONT_CACHE_KEY)
+			const cache = raw ? JSON.parse(raw) : null
 			if (cache && cache.v === FONT_CACHE_VERSION && Array.isArray(cache.list) && Date.now() - cache.time < FONT_CACHE_MAX_AGE) {
 				return cache
 			}
@@ -293,17 +299,17 @@ window.init = async () => {
 	//字体列表加载：先渲染缓存(打开设置不卡)，再后台检查是否安装了新字体
 	async function loadFontList() {
 		if (fontLoading) return
-		const cache = getFontCache()
-		if (!fontList.querySelector('option') && cache) {
-			renderFontList(cache.list)
-		}
-		if (Date.now() - fontCheckedAt < FONT_CHECK_INTERVAL) return
-		fontCheckedAt = Date.now()
 		fontLoading = true
-		if (!fontList.querySelector('option')) {
-			fontList.innerHTML = '<div class="font-loading">字体加载中…</div>'
-		}
 		try {
+			const cache = await getFontCache()
+			if (!fontList.querySelector('option') && cache) {
+				renderFontList(cache.list)
+			}
+			if (Date.now() - fontCheckedAt < FONT_CHECK_INTERVAL) return
+			fontCheckedAt = Date.now()
+			if (!fontList.querySelector('option')) {
+				fontList.innerHTML = '<div class="font-loading">字体加载中…</div>'
+			}
 			const availableFonts = await window.queryLocalFonts()
 			const signature = getFontSignature(availableFonts)
 			//字体没变化，直接用缓存，无需重新检测
@@ -313,7 +319,7 @@ window.init = async () => {
 			})
 			const knownMap = new Map((cache ? cache.list : []).map((font) => [font.fullName, font.value]))
 			const list = await buildFontList(availableFonts, knownMap)
-			window.dbSetItem(FONT_CACHE_KEY, JSON.stringify({ v: FONT_CACHE_VERSION, time: Date.now(), sig: signature, list }))
+			window.localSetItem(FONT_CACHE_KEY, JSON.stringify({ v: FONT_CACHE_VERSION, time: Date.now(), sig: signature, list }))
 			renderFontList(list)
 		} catch (err) {
 			console.error(err.name, err.message)
@@ -530,6 +536,27 @@ function changeFontSize() {
  */
 function saveOptions() {
 	window.dbSetItem('option', JSON.stringify(options))
+}
+/**
+ * 读取插件本地数据目录中的设备状态(字体缓存、窗口尺寸位置)，失败时返回 null
+ * @param {String} key 键名
+ * @return {Promise<String|Number|null>}
+ */
+function readLocalItem(key) {
+	return new Promise((resolve) => {
+		let settled = false
+		const timer = setTimeout(() => {
+			if (settled) return
+			settled = true
+			resolve(null)
+		}, 1000)
+		window.localGetItem(key, (value) => {
+			if (settled) return
+			settled = true
+			clearTimeout(timer)
+			resolve(value === undefined ? null : value)
+		})
+	})
 }
 const canvasTemp = document.createElement('canvas')
 //字体检测用小画布并复用基准字体像素，避免字体多时逐字体做大面积像素读取
